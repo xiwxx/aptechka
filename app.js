@@ -238,15 +238,15 @@ async function saveMedicine() {
 function editMedicine(id) {
   const m = getMedicines().find(x => String(x.id) === String(id));
   if (!m) return;
+  openModal(); // сначала открыть и очистить форму
+  document.getElementById('modal-title').innerText = 'Изменить лекарство';
   setVal('med-edit-id', m.id);
   setVal('med-name', m.name);
   setVal('med-purpose', m.purpose || '');
   setVal('med-quantity', m.quantity ?? '');
-  setVal('med-unit', m.unit || '');
+  setVal('med-unit', m.unit || 'таб.');
   setVal('med-expiry', m.expiry || '');
   setVal('med-dosage', m.dosage || '');
-  document.getElementById('modal-title').innerText = 'Изменить лекарство';
-  openModal();
 }
 
 async function deleteMedicine(id) {
