@@ -6,7 +6,7 @@
 <title>Capsula — Твоё здоровье в цифре</title>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;500;800&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
 <!-- v=5 нужен, чтобы браузер загрузил новые стили, а не старые -->
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body data-theme="light">
 
@@ -95,7 +95,7 @@
           <p class="subtitle">Всё под контролем — сроки, остатки, напоминания</p>
         </div>
         <div class="header-actions">
-          <button class="btn-ghost" onclick="showStub('ИИ-распознавание', '🤖 Загрузите фото упаковки — и ИИ заполнит карточку автоматически.')">📷 Распознать по фото</button>
+          <button class="btn-ghost" onclick="openPhotoModal()">📷 Распознать по фото</button>
           <button class="btn-primary" onclick="openModal()">+ Добавить лекарство</button>
         </div>
       </header>
@@ -118,7 +118,7 @@
       <header class="app-header">
         <div><h2>Напоминания</h2><p class="subtitle">Приём лекарств и уведомления о сроках</p></div>
         <div class="header-actions">
-          <button class="btn-ghost" onclick="showStub('Telegram-бот', '🤖 Бот будет присылать напоминания прямо в Telegram.')">Подключить Telegram-бота</button>
+          <button class="btn-ghost" onclick="openTelegramModal()">Подключить Telegram-бота</button>
           <button class="btn-primary" onclick="openReminderModal()">+ Добавить напоминание</button>
         </div>
       </header>
@@ -266,6 +266,30 @@
   </div>
 </div>
 
-<script src="app.js"></script>
+<!-- Модалка распознавания по фото -->
+<div id="photo-modal" class="modal">
+  <div class="modal-content small">
+    <div class="modal-header"><h3>Распознать по фото</h3><button class="close-btn" onclick="closePhotoModal()">×</button></div>
+    <div class="modal-body">
+      <label>Фото упаковки<input type="file" id="photo-file" accept="image/*" capture="environment" onchange="onPhotoSelected(this)"></label>
+      <img id="photo-preview" style="display:none; max-width:100%; max-height:220px; border-radius:14px; object-fit:contain; align-self:center;">
+      <p class="subtitle" id="photo-result"></p>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-ghost" onclick="closePhotoModal()">Отмена</button>
+      <button class="btn-primary" id="photo-recognize-btn" onclick="recognizePhoto()">🤖 Распознать</button>
+    </div>
+  </div>
+</div>
+
+<!-- Модалка подключения Telegram-бота -->
+<div id="telegram-modal" class="modal">
+  <div class="modal-content small">
+    <div class="modal-header"><h3>Telegram-бот</h3><button class="close-btn" onclick="closeTelegramModal()">×</button></div>
+    <div class="modal-body" id="telegram-body"><p class="subtitle" style="text-align:center">Загружаю…</p></div>
+  </div>
+</div>
+
+<script src="app.js?v=2"></script>
 </body>
 </html>

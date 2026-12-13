@@ -1,3 +1,5 @@
+// ===== Capsula: клиентская логика (данные приходят с сервера) =====
+
 // ===== КУРСОР =====
 const dot = document.getElementById('cursor-dot');
 const circle = document.getElementById('cursor-circle');
@@ -32,7 +34,7 @@ themeBtn.addEventListener('click', () => {
 
 // ===== ВСПОМОГАТЕЛЬНОЕ =====
 function val(id) { return document.getElementById(id).value; }
-function setVal(id, v) { document.getElementById(id).value = v; }
+function setVal(id, v) { document.getElementById(id).value = v ?? ''; }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -41,21 +43,46 @@ function formatDate(iso) {
   const [y, m, d] = iso.split('-');
   return `${d}.${m}.${y}`;
 }
+function toast(text, type = 'info') {
+  let box = document.getElementById('toast');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'toast';
+    document.body.appendChild(box);
+  }
+  box.textContent = text;
+  box.className = 'toast ' + type;
+  box.classList.add('show');
+  clearTimeout(box._timer);
+  box._timer = setTimeout(() => box.classList.remove('show'), 3500);
+}
+
+// ===== API =====
+const TOKEN_KEY = 'capsula_token';
+
+function api(path, options = {}) {
+  const token = localStorage.getItem(TOKEN_KEY);
+  const headers = options.headers || {};
+  if (token) headers['Authorization'] = 'Bearer ' + token;
+  if (options.json !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(options.json);
+    delete options.json;
+  }
+  return fetch(path, { ...options, headers }).then(async res => {
+    let data = null;
+    try { data = await res.json(); } catch { /* пустой ответ */ }
+    if (!res.ok) {
+      const msg = data && data.detail ? data.detail : `Ошибка сервера (${res.status})`;
+      throw new Error(msg);
+    }
+    return data;
+  });
+}
+
+const state = { user: null, medicines: [], reminders: [], family: [], integrations: null };
 
 // ===== АВТОРИЗАЦИЯ =====
-function getUsers() {
-  try { return JSON.parse(localStorage.getItem('capsula_users') || '[]'); }
-  catch { return []; }
-}
-function saveUsers(list) { localStorage.setItem('capsula_users', JSON.stringify(list)); }
-function getSession() { return localStorage.getItem('capsula_session'); }
-
-async function hashPassword(str) {
-  const data = new TextEncoder().encode(str + '::capsula-salt');
-  const buf = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
 function openAuth() { document.getElementById('auth-login').classList.add('active'); }
 function closeAuth() {
   document.getElementById('auth-login').classList.remove('active');
@@ -71,60 +98,58 @@ function openRegister() {
 }
 
 async function register() {
-  const name = val('reg-name').trim();
-  const email = val('reg-email').trim().toLowerCase();
-  const pwd = val('reg-password');
-  const pwd2 = val('reg-password2');
   const err = document.getElementById('reg-error');
   err.innerText = '';
-  if (!name || !email || !pwd) { err.innerText = 'Заполните все поля.'; return; }
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { err.innerText = 'Некорректный email.'; return; }
-  if (pwd.length < 4) { err.innerText = 'Пароль должен быть минимум 4 символа.'; return; }
-  if (pwd !== pwd2) { err.innerText = 'Пароли не совпадают.'; return; }
-  const users = getUsers();
-  if (users.some(u => u.email === email)) { err.innerText = 'Этот email уже зарегистрирован.'; return; }
-  const hash = await hashPassword(pwd);
-  users.push({ name, email, hash });
-  saveUsers(users);
-  localStorage.setItem('capsula_session', email);
-  closeAuth();
-  enterApp();
+  try {
+    const data = await api('/api/auth/register', {
+      method: 'POST',
+      json: { name: val('reg-name'), email: val('reg-email'), password: val('reg-password') },
+    });
+    localStorage.setItem(TOKEN_KEY, data.token);
+    closeAuth();
+    await enterApp();
+  } catch (e) { err.innerText = e.message; }
 }
 
 async function login() {
-  const email = val('login-email').trim().toLowerCase();
-  const pwd = val('login-password');
   const err = document.getElementById('login-error');
   err.innerText = '';
-  if (!email || !pwd) { err.innerText = 'Введите email и пароль.'; return; }
-  const users = getUsers();
-  const user = users.find(u => u.email === email);
-  const hash = await hashPassword(pwd);
-  if (!user || user.hash !== hash) { err.innerText = 'Неверный email или пароль.'; return; }
-  localStorage.setItem('capsula_session', email);
-  closeAuth();
-  enterApp();
+  try {
+    const data = await api('/api/auth/login', {
+      method: 'POST',
+      json: { email: val('login-email'), password: val('login-password') },
+    });
+    localStorage.setItem(TOKEN_KEY, data.token);
+    closeAuth();
+    await enterApp();
+  } catch (e) { err.innerText = e.message; }
 }
 
-function logout() {
-  localStorage.removeItem('capsula_session');
+async function guestLogin() {
+  try {
+    const data = await api('/api/auth/demo', { method: 'POST' });
+    localStorage.setItem(TOKEN_KEY, data.token);
+    closeAuth();
+    await enterApp();
+  } catch (e) { toast('Не удалось войти в демо: ' + e.message, 'error'); }
+}
+
+async function logout() {
+  try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* сессия уже истекла */ }
+  localStorage.removeItem(TOKEN_KEY);
   closeApp();
 }
 
 function renderProfile() {
-  const email = getSession();
-  const user = getUsers().find(u => u.email === email);
-  if (!user) return;
-  document.getElementById('profile-name').innerText = user.name;
-  document.getElementById('profile-email').innerText = user.email;
+  if (!state.user) return;
+  document.getElementById('profile-name').innerText = state.user.name;
+  document.getElementById('profile-email').innerText = state.user.email;
 }
 
 function openProfileModal() {
-  const email = getSession();
-  const user = getUsers().find(u => u.email === email);
-  if (!user) return;
-  setVal('prof-name', user.name);
-  setVal('prof-email', user.email);
+  if (!state.user) return;
+  setVal('prof-name', state.user.name);
+  setVal('prof-email', state.user.email);
   setVal('prof-password', '');
   document.getElementById('prof-error').innerText = '';
   document.getElementById('profile-modal').classList.add('active');
@@ -132,59 +157,20 @@ function openProfileModal() {
 function closeProfileModal() { document.getElementById('profile-modal').classList.remove('active'); }
 
 async function saveProfile() {
-  const name = val('prof-name').trim();
-  const newEmail = val('prof-email').trim().toLowerCase();
-  const newPwd = val('prof-password');
   const err = document.getElementById('prof-error');
   err.innerText = '';
-  const oldEmail = getSession();
-
-  if (!name || !newEmail) { err.innerText = 'Заполните имя и email.'; return; }
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(newEmail)) { err.innerText = 'Некорректный email.'; return; }
-  if (newPwd && newPwd.length < 4) { err.innerText = 'Пароль должен быть минимум 4 символа.'; return; }
-
-  const users = getUsers();
-  const user = users.find(u => u.email === oldEmail);
-  if (!user) { err.innerText = 'Пользователь не найден.'; return; }
-  if (newEmail !== oldEmail && users.some(u => u.email === newEmail)) {
-    err.innerText = 'Этот email уже занят.'; return;
-  }
-
-  user.name = name;
-  if (newPwd) user.hash = await hashPassword(newPwd);
-  if (newEmail !== oldEmail) {
-    user.email = newEmail;
-    migrateUserData(oldEmail, newEmail);
-  }
-  saveUsers(users);
-  localStorage.setItem('capsula_session', newEmail);
-  closeProfileModal();
-  renderProfile();
+  try {
+    state.user = await api('/api/me', {
+      method: 'PATCH',
+      json: { name: val('prof-name'), email: val('prof-email'), password: val('prof-password') },
+    });
+    closeProfileModal();
+    renderProfile();
+    toast('Профиль сохранён ✓');
+  } catch (e) { err.innerText = e.message; }
 }
 
-function migrateUserData(from, to) {
-  ['capsula_medicines_', 'capsula_reminders_', 'capsula_family_'].forEach(prefix => {
-    const old = localStorage.getItem(prefix + from);
-    if (old !== null) {
-      localStorage.setItem(prefix + to, old);
-      localStorage.removeItem(prefix + from);
-    }
-  });
-}
-
-// ===== ЛЕКАРСТВА (localStorage) =====
-function getMedicines() {
-  const email = getSession();
-  if (!email) return [];
-  try { return JSON.parse(localStorage.getItem('capsula_medicines_' + email) || '[]'); }
-  catch { return []; }
-}
-function saveMedicines(list) {
-  const email = getSession();
-  if (!email) return;
-  localStorage.setItem('capsula_medicines_' + email, JSON.stringify(list));
-}
-
+// ===== СТАТУС ЛЕКАРСТВА =====
 function getStatus(expiry) {
   if (!expiry) return 'ok';
   const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -206,7 +192,7 @@ function setFilter(f) {
 function renderMedicines() {
   const grid = document.getElementById('medicines-grid');
   const q = (val('search-input') || '').toLowerCase().trim();
-  let list = getMedicines().filter(m => {
+  const list = state.medicines.filter(m => {
     const matches = !q || (m.name || '').toLowerCase().includes(q) || (m.purpose || '').toLowerCase().includes(q);
     return matches && (currentFilter === 'all' || getStatus(m.expiry) === currentFilter);
   });
@@ -215,8 +201,8 @@ function renderMedicines() {
     grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">
       <div class="empty-icon">💊</div>
       <h3>Ничего не найдено</h3>
-      <p>${getMedicines().length === 0 ? 'Добавьте первое лекарство — и оно появится здесь.' : 'Попробуйте изменить поиск или фильтр.'}</p>
-      ${getMedicines().length === 0 ? '<button class="btn-primary" onclick="openModal()">+ Добавить лекарство</button>' : ''}
+      <p>${state.medicines.length === 0 ? 'Добавьте первое лекарство — и оно появится здесь.' : 'Попробуйте изменить поиск или фильтр.'}</p>
+      ${state.medicines.length === 0 ? '<button class="btn-primary" onclick="openModal()">+ Добавить лекарство</button>' : ''}
     </div>`;
     return;
   }
@@ -230,70 +216,93 @@ function renderMedicines() {
       <p><strong>Годен до:</strong> ${formatDate(m.expiry)}</p>
       ${m.dosage ? `<p><strong>Дозировка:</strong> ${esc(m.dosage)}</p>` : ''}
       <div class="med-actions">
-        <button class="btn-mini" onclick="editMedicine('${m.id}')">Изменить</button>
-        <button class="btn-mini danger" onclick="deleteMedicine('${m.id}')">Удалить</button>
+        <button class="btn-mini" onclick="editMedicine(${m.id})">Изменить</button>
+        <button class="btn-mini danger" onclick="deleteMedicine(${m.id})">Удалить</button>
       </div>
     </div>`;
   }).join('');
 }
 
-function saveMedicine() {
+async function saveMedicine() {
   const name = val('med-name').trim();
-  const purpose = val('med-purpose').trim();
-  const quantity = val('med-quantity').trim();
-  const unit = val('med-unit');
-  const expiry = val('med-expiry');
-  const dosage = val('med-dosage').trim();
-
-  if (!name || !quantity || !expiry) {
-    alert('Заполните название, количество и срок годности.');
+  const data = {
+    name,
+    purpose: val('med-purpose').trim(),
+    quantity: val('med-quantity'),
+    unit: val('med-unit'),
+    expiry: val('med-expiry'),
+    dosage: val('med-dosage').trim(),
+  };
+  if (!name || !data.quantity || !data.expiry) {
+    toast('Заполните название, количество и срок годности.', 'error');
     return;
   }
-
-  const list = getMedicines();
   const editId = val('med-edit-id');
-  const data = { name, purpose, quantity: Number(quantity), unit, expiry, dosage };
-
-  if (editId) {
-    const m = list.find(x => x.id === editId);
-    if (m) Object.assign(m, data);
-  } else {
-    list.push({ id: 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), ...data });
-  }
-
-  saveMedicines(list);
-  closeModal();
-  renderMedicines();
+  try {
+    if (editId) {
+      const updated = await api('/api/medicines/' + editId, { method: 'PUT', json: data });
+      const i = state.medicines.findIndex(x => x.id == editId);
+      if (i >= 0) state.medicines[i] = updated;
+    } else {
+      state.medicines.push(await api('/api/medicines', { method: 'POST', json: data }));
+    }
+    closeModal();
+    renderMedicines();
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 function editMedicine(id) {
-  const m = getMedicines().find(x => x.id === id);
+  const m = state.medicines.find(x => x.id == id);
   if (!m) return;
   setVal('med-edit-id', m.id);
   setVal('med-name', m.name);
-  setVal('med-purpose', m.purpose || '');
+  setVal('med-purpose', m.purpose);
   setVal('med-quantity', m.quantity);
   setVal('med-unit', m.unit);
   setVal('med-expiry', m.expiry);
-  setVal('med-dosage', m.dosage || '');
+  setVal('med-dosage', m.dosage);
   document.getElementById('modal-title').innerText = 'Изменить лекарство';
   openModal();
 }
 
-function deleteMedicine(id) {
-  const m = getMedicines().find(x => x.id === id);
+async function deleteMedicine(id) {
+  const m = state.medicines.find(x => x.id == id);
   if (!m) return;
   if (!confirm(`Удалить «${m.name}»?`)) return;
-  saveMedicines(getMedicines().filter(x => x.id !== id));
-  renderMedicines();
+  try {
+    await api('/api/medicines/' + id, { method: 'DELETE' });
+    state.medicines = state.medicines.filter(x => x.id != id);
+    renderMedicines();
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 // ===== ПЕРЕХОД МЕЖДУ ЭКРАНАМИ =====
 function openApp() {
-  if (!getSession()) { openAuth(); return; }
+  if (!localStorage.getItem(TOKEN_KEY)) { openAuth(); return; }
   enterApp();
 }
-function enterApp() {
+
+async function enterApp() {
+  try {
+    const [user, meds, rems, fam, integrations] = await Promise.all([
+      api('/api/me'),
+      api('/api/medicines'),
+      api('/api/reminders'),
+      api('/api/family'),
+      api('/api/integrations'),
+    ]);
+    state.user = user;
+    state.medicines = meds;
+    state.reminders = rems;
+    state.family = fam;
+    state.integrations = integrations;
+  } catch (e) {
+    localStorage.removeItem(TOKEN_KEY);
+    toast('Сервер недоступен или сессия истекла. Войдите заново.', 'error');
+    openAuth();
+    return;
+  }
+
   document.getElementById('landing').classList.remove('active');
   document.getElementById('app').classList.add('active');
   if (document.getElementById('bg-blobs')) document.getElementById('bg-blobs').style.display = 'none';
@@ -303,6 +312,7 @@ function enterApp() {
   renderReminders();
   renderFamily();
 }
+
 function closeApp() {
   document.getElementById('app').classList.remove('active');
   document.getElementById('landing').classList.add('active');
@@ -325,7 +335,7 @@ function switchTab(name) {
 
 // ===== МОДАЛКИ =====
 function openModal() {
-  document.getElementById('med-edit-id').value = '';
+  setVal('med-edit-id', '');
   document.getElementById('modal-title').innerText = 'Добавить лекарство';
   ['med-name', 'med-purpose', 'med-quantity', 'med-expiry', 'med-dosage'].forEach(id => setVal(id, ''));
   document.getElementById('modal').classList.add('active');
@@ -348,66 +358,10 @@ const observer = new IntersectionObserver(entries => {
 }, { threshold: 0.1 });
 document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 
-// ===== ДЕМО-ВХОД =====
-async function guestLogin() {
-  const email = 'guest@capsula.ru';
-  const users = getUsers();
-  if (!users.some(u => u.email === email)) {
-    const hash = await hashPassword('guest123');
-    users.push({ name: 'Гость', email, hash });
-    saveUsers(users);
-  }
-  seedGuestData(email);
-  localStorage.setItem('capsula_session', email);
-  closeAuth();
-  enterApp();
-}
-
-function seedGuestData(email) {
-  const plusDays = d => {
-    const x = new Date(); x.setDate(x.getDate() + d);
-    return x.toISOString().slice(0, 10);
-  };
-  const medKey = 'capsula_medicines_' + email;
-  if (!localStorage.getItem(medKey)) {
-    localStorage.setItem(medKey, JSON.stringify([
-      { id: 'g1', name: 'Парацетамол', purpose: 'головная боль, температура', quantity: 12, unit: 'таб.', expiry: plusDays(200), dosage: '500 мг' },
-      { id: 'g2', name: 'Витамин С', purpose: 'иммунитет', quantity: 8, unit: 'таб.', expiry: plusDays(10), dosage: '' },
-      { id: 'g3', name: 'Аспирин', purpose: 'боль, жар', quantity: 5, unit: 'таб.', expiry: '2024-01-01', dosage: '' },
-      { id: 'g4', name: 'Магний B6', purpose: 'нервы, сон', quantity: 40, unit: 'капс.', expiry: plusDays(500), dosage: '' }
-    ]));
-  }
-  const remKey = 'capsula_reminders_' + email;
-  if (!localStorage.getItem(remKey)) {
-    localStorage.setItem(remKey, JSON.stringify([
-      { id: 'r1', medicine: 'Парацетамол', time: '08:00', note: 'После завтрака' },
-      { id: 'r2', medicine: 'Витамин С', time: '20:00', note: '' }
-    ]));
-  }
-  const famKey = 'capsula_family_' + email;
-  if (!localStorage.getItem(famKey)) {
-    localStorage.setItem(famKey, JSON.stringify([
-      { id: 'f1', name: 'Мама', role: 'мама', avatar: '👵' },
-      { id: 'f2', name: 'Артём', role: 'сын', avatar: '👦' }
-    ]));
-  }
-}
-
 // ===== НАПОМИНАНИЯ =====
-function getReminders() {
-  const email = getSession();
-  if (!email) return [];
-  try { return JSON.parse(localStorage.getItem('capsula_reminders_' + email) || '[]'); }
-  catch { return []; }
-}
-function saveReminders(list) {
-  const email = getSession();
-  if (!email) return;
-  localStorage.setItem('capsula_reminders_' + email, JSON.stringify(list));
-}
 function renderReminders() {
   const container = document.getElementById('reminders-list');
-  const list = getReminders();
+  const list = state.reminders;
   if (list.length === 0) {
     container.innerHTML = `<div class="empty-state">
       <div class="empty-icon">🔔</div>
@@ -419,55 +373,48 @@ function renderReminders() {
   }
   container.innerHTML = list.map(r => `<div class="reminder-item">
     <div class="reminder-icon">💊</div>
-    <div class="reminder-info"><h4>${esc(r.medicine)}</h4><p>${r.time}${r.note ? ' · ' + esc(r.note) : ''}</p></div>
-    <button class="btn-mini danger" onclick="deleteReminder('${r.id}')">Удалить</button>
+    <div class="reminder-info"><h4>${esc(r.medicine)}</h4><p>${esc(r.time)}${r.note ? ' · ' + esc(r.note) : ''}</p></div>
+    <button class="btn-mini danger" onclick="deleteReminder(${r.id})">Удалить</button>
   </div>`).join('');
 }
+
 function openReminderModal() {
   const sel = document.getElementById('rem-medicine');
-  const meds = getMedicines();
-  sel.innerHTML = meds.length
-    ? meds.map(m => `<option>${esc(m.name)}</option>`).join('')
+  sel.innerHTML = state.medicines.length
+    ? state.medicines.map(m => `<option>${esc(m.name)}</option>`).join('')
     : '<option value="">Сначала добавьте лекарство</option>';
   setVal('rem-time', '');
   setVal('rem-note', '');
   document.getElementById('reminder-modal').classList.add('active');
 }
 function closeReminderModal() { document.getElementById('reminder-modal').classList.remove('active'); }
-function saveReminder() {
+
+async function saveReminder() {
   const medicine = val('rem-medicine');
   const time = val('rem-time');
   const note = val('rem-note').trim();
-  if (!medicine || !time) { alert('Выберите лекарство и время.'); return; }
-  const list = getReminders();
-  list.push({ id: 'r' + Date.now().toString(36), medicine, time, note });
-  saveReminders(list);
-  closeReminderModal();
-  renderReminders();
+  if (!medicine || !time) { toast('Выберите лекарство и время.', 'error'); return; }
+  try {
+    state.reminders.push(await api('/api/reminders', { method: 'POST', json: { medicine, time, note } }));
+    closeReminderModal();
+    renderReminders();
+  } catch (e) { toast(e.message, 'error'); }
 }
-function deleteReminder(id) {
-  saveReminders(getReminders().filter(r => r.id !== id));
-  renderReminders();
+
+async function deleteReminder(id) {
+  try {
+    await api('/api/reminders/' + id, { method: 'DELETE' });
+    state.reminders = state.reminders.filter(r => r.id != id);
+    renderReminders();
+  } catch (e) { toast(e.message, 'error'); }
 }
 
 // ===== СЕМЬЯ =====
-function getFamily() {
-  const email = getSession();
-  if (!email) return [];
-  try { return JSON.parse(localStorage.getItem('capsula_family_' + email) || '[]'); }
-  catch { return []; }
-}
-function saveFamily(list) {
-  const email = getSession();
-  if (!email) return;
-  localStorage.setItem('capsula_family_' + email, JSON.stringify(list));
-}
 function renderFamily() {
   const grid = document.getElementById('family-grid');
-  const list = getFamily();
-  grid.innerHTML = list.map(f => `<div class="family-card">
+  grid.innerHTML = state.family.map(f => `<div class="family-card">
     <div class="avatar">${esc(f.avatar)}</div><h3>${esc(f.name)}</h3><p class="subtitle">${esc(f.role) || 'член семьи'}</p>
-    <div class="med-actions"><button class="btn-mini danger" onclick="deleteFamilyMember('${f.id}')">Удалить</button></div>
+    <div class="med-actions"><button class="btn-mini danger" onclick="deleteFamilyMember(${f.id})">Удалить</button></div>
   </div>`).join('') + `<div class="family-card add" onclick="openFamilyModal()">
     <div class="avatar">+</div><h3>Добавить</h3>
   </div>`;
@@ -478,18 +425,169 @@ function openFamilyModal() {
   document.getElementById('family-modal').classList.add('active');
 }
 function closeFamilyModal() { document.getElementById('family-modal').classList.remove('active'); }
-function saveFamilyMember() {
+
+async function saveFamilyMember() {
   const name = val('family-name').trim();
   const role = val('family-role').trim();
   const avatar = val('family-avatar');
-  if (!name) { alert('Введите имя.'); return; }
-  const list = getFamily();
-  list.push({ id: 'f' + Date.now().toString(36), name, role, avatar });
-  saveFamily(list);
-  closeFamilyModal();
-  renderFamily();
+  if (!name) { toast('Введите имя.', 'error'); return; }
+  try {
+    state.family.push(await api('/api/family', { method: 'POST', json: { name, role, avatar } }));
+    closeFamilyModal();
+    renderFamily();
+  } catch (e) { toast(e.message, 'error'); }
 }
-function deleteFamilyMember(id) {
-  saveFamily(getFamily().filter(f => f.id !== id));
-  renderFamily();
+
+async function deleteFamilyMember(id) {
+  try {
+    await api('/api/family/' + id, { method: 'DELETE' });
+    state.family = state.family.filter(f => f.id != id);
+    renderFamily();
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+// ===== ИИ: РАСПОЗНАВАНИЕ ПО ФОТО =====
+let aiPhotoFile = null;
+
+function openPhotoModal() {
+  aiPhotoFile = null;
+  setVal('photo-result', '');
+  document.getElementById('photo-preview').style.display = 'none';
+  document.getElementById('photo-file').value = '';
+  document.getElementById('photo-modal').classList.add('active');
+}
+function closePhotoModal() { document.getElementById('photo-modal').classList.remove('active'); }
+
+function onPhotoSelected(input) {
+  const file = input.files[0];
+  if (!file) return;
+  aiPhotoFile = file;
+  const preview = document.getElementById('photo-preview');
+  preview.src = URL.createObjectURL(file);
+  preview.style.display = 'block';
+  setVal('photo-result', '');
+}
+
+async function recognizePhoto() {
+  if (!aiPhotoFile) { toast('Сначала выберите фото упаковки.', 'error'); return; }
+  const btn = document.getElementById('photo-recognize-btn');
+  btn.disabled = true;
+  btn.innerText = 'Распознаю…';
+  try {
+    const form = new FormData();
+    form.append('file', aiPhotoFile);
+    const res = await fetch('/api/ai/recognize', { method: 'POST', body: form });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.detail || `Ошибка сервера (${res.status})`);
+    if (data.recognized) {
+      setVal('photo-result', '✓ ' + data.fields.name + (data.fields.dosage ? ' · ' + data.fields.dosage : ''));
+      // Открываем форму добавления с уже заполненными полями
+      setVal('med-edit-id', '');
+      document.getElementById('modal-title').innerText = 'Добавить лекарство';
+      ['med-quantity', 'med-expiry'].forEach(id => setVal(id, ''));
+      setVal('med-name', data.fields.name);
+      setVal('med-purpose', data.fields.purpose);
+      setVal('med-dosage', data.fields.dosage);
+      closePhotoModal();
+      document.getElementById('modal').classList.add('active');
+    } else {
+      setVal('photo-result', data.message);
+    }
+  } catch (e) {
+    setVal('photo-result', e.message);
+  } finally {
+    btn.disabled = false;
+    btn.innerText = '🤖 Распознать';
+  }
+}
+
+// ===== TELEGRAM: ПОДКЛЮЧЕНИЕ БОТА =====
+let tgPollTimer = null;
+
+async function openTelegramModal() {
+  document.getElementById('telegram-modal').classList.add('active');
+  await refreshTelegramModal();
+  clearInterval(tgPollTimer);
+  tgPollTimer = setInterval(async () => {
+    const modal = document.getElementById('telegram-modal');
+    if (!modal.classList.contains('active')) { clearInterval(tgPollTimer); return; }
+    const box = document.getElementById('tg-code-box');
+    if (box && box.style.display !== 'none') await refreshTelegramModal(false);
+  }, 5000);
+}
+function closeTelegramModal() {
+  document.getElementById('telegram-modal').classList.remove('active');
+  clearInterval(tgPollTimer);
+}
+
+async function refreshTelegramModal(showSpin) {
+  const body = document.getElementById('telegram-body');
+  if (showSpin) body.innerHTML = '<p class="subtitle" style="text-align:center">Загружаю…</p>';
+  try {
+    const status = await api('/api/telegram/status');
+    state.tgStatus = status;
+    renderTelegramModal(status);
+  } catch (e) {
+    body.innerHTML = `<p class="auth-error">${esc(e.message)}</p>`;
+  }
+}
+
+function renderTelegramModal(status) {
+  const body = document.getElementById('telegram-body');
+  if (!status.configured) {
+    body.innerHTML = `
+      <p>Бот пока не настроен на сервере — нужен токен от <strong>@BotFather</strong>.</p>
+      <p class="subtitle">Когда появится токен: вставь его в файл <strong>.env</strong> в строку
+      <code>TELEGRAM_BOT_TOKEN=...</code> и перезапусти сервер. После этого здесь появится кнопка привязки.</p>`;
+    return;
+  }
+  if (status.linked) {
+    body.innerHTML = `
+      <p>✅ Аптечка привязана к боту <strong>@${esc(status.bot_username || '')}</strong>.</p>
+      <p class="subtitle">Напоминания будут приходить в Telegram в назначенное время, а раз в день — сводка по срокам годности.</p>
+      <div class="modal-footer" style="margin-top:15px">
+        <button class="btn-ghost small" onclick="telegramTest()">Тестовое сообщение</button>
+        <button class="btn-ghost small" onclick="telegramUnlink()">Отвязать</button>
+      </div>`;
+    return;
+  }
+  body.innerHTML = `
+    <p>Привяжи аптечку к боту <strong>@${esc(status.bot_username || 'capsula_bot')}</strong> за два шага:</p>
+    <div id="tg-code-box" style="display:none">
+      <p class="subtitle">1. Открой бота в Telegram и отправь ему команду:</p>
+      <p style="text-align:center"><code id="tg-code" style="font-size:1.3rem;letter-spacing:2px"></code></p>
+      <p class="subtitle">2. Как только отправишь — здесь появится подтверждение (проверяю автоматически).</p>
+    </div>
+    <div id="tg-generate-box">
+      <p class="subtitle">Сгенерируй код привязки — он действует 15 минут.</p>
+    </div>
+    <div class="modal-footer" style="margin-top:15px">
+      <button class="btn-primary small" onclick="telegramGenerateCode()">Получить код</button>
+    </div>`;
+}
+
+async function telegramGenerateCode() {
+  try {
+    const data = await api('/api/telegram/link-code', { method: 'POST' });
+    document.getElementById('tg-generate-box').style.display = 'none';
+    const box = document.getElementById('tg-code-box');
+    box.style.display = 'block';
+    document.getElementById('tg-code').textContent = '/start ' + data.code;
+    toast('Код получен — отправь его боту в Telegram');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function telegramTest() {
+  try {
+    await api('/api/telegram/test', { method: 'POST' });
+    toast('Отправлено — проверь Telegram ✓');
+  } catch (e) { toast(e.message, 'error'); }
+}
+
+async function telegramUnlink() {
+  if (!confirm('Отвязать Telegram? Напоминания больше не будут приходить.')) return;
+  try {
+    await api('/api/telegram/unlink', { method: 'POST' });
+    await refreshTelegramModal(true);
+  } catch (e) { toast(e.message, 'error'); }
 }
