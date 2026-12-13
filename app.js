@@ -1,5 +1,3 @@
-// ===== Capsula: клиентская логика (данные приходят с сервера) =====
-
 // ===== КУРСОР =====
 const dot = document.getElementById('cursor-dot');
 const circle = document.getElementById('cursor-circle');
@@ -34,7 +32,7 @@ themeBtn.addEventListener('click', () => {
 
 // ===== ВСПОМОГАТЕЛЬНОЕ =====
 function val(id) { return document.getElementById(id).value; }
-function setVal(id, v) { document.getElementById(id).value = v ?? ''; }
+function setVal(id, v) { document.getElementById(id).value = v; }
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -43,46 +41,26 @@ function formatDate(iso) {
   const [y, m, d] = iso.split('-');
   return `${d}.${m}.${y}`;
 }
-function toast(text, type = 'info') {
-  let box = document.getElementById('toast');
-  if (!box) {
-    box = document.createElement('div');
-    box.id = 'toast';
-    document.body.appendChild(box);
-  }
-  box.textContent = text;
-  box.className = 'toast ' + type;
-  box.classList.add('show');
-  clearTimeout(box._timer);
-  box._timer = setTimeout(() => box.classList.remove('show'), 3500);
-}
-
-// ===== API =====
-const TOKEN_KEY = 'capsula_token';
-
-function api(path, options = {}) {
-  const token = localStorage.getItem(TOKEN_KEY);
-  const headers = options.headers || {};
-  if (token) headers['Authorization'] = 'Bearer ' + token;
-  if (options.json !== undefined) {
-    headers['Content-Type'] = 'application/json';
-    options.body = JSON.stringify(options.json);
-    delete options.json;
-  }
-  return fetch(path, { ...options, headers }).then(async res => {
-    let data = null;
-    try { data = await res.json(); } catch { /* пустой ответ */ }
-    if (!res.ok) {
-      const msg = data && data.detail ? data.detail : `Ошибка сервера (${res.status})`;
-      throw new Error(msg);
-    }
-    return data;
-  });
-}
-
-const state = { user: null, medicines: [], reminders: [], family: [], integrations: null };
 
 // ===== АВТОРИЗАЦИЯ =====
+// Аккаунты и данные живут на сервере (FastAPI + SQLite).
+// В браузере держим только токен (capsula_token) и профиль текущего пользователя.
+let currentUser = null;
+
+// Кэши списков: загружаются с сервера один раз, дальше поиск и фильтры работают мгновенно
+let medsCache = [];
+let remindersCache = [];
+let familyCache = [];
+
+function getSession() { return currentUser ? currentUser.email : null; }
+
+async function loadAllData() {
+  const [meds, reminders, family] = await Promise.all([apiMedicines(), apiReminders(), apiFamily()]);
+  medsCache = meds;
+  remindersCache = reminders;
+  familyCache = family;
+}
+
 function openAuth() { document.getElementById('auth-login').classList.add('active'); }
 function closeAuth() {
   document.getElementById('auth-login').classList.remove('active');
@@ -98,58 +76,59 @@ function openRegister() {
 }
 
 async function register() {
+  const name = val('reg-name').trim();
+  const email = val('reg-email').trim().toLowerCase();
+  const pwd = val('reg-password');
+  const pwd2 = val('reg-password2');
   const err = document.getElementById('reg-error');
   err.innerText = '';
+  if (!name || !email || !pwd) { err.innerText = 'Заполните все поля.'; return; }
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { err.innerText = 'Некорректный email.'; return; }
+  if (pwd.length < 4) { err.innerText = 'Пароль должен быть минимум 4 символа.'; return; }
+  if (pwd !== pwd2) { err.innerText = 'Пароли не совпадают.'; return; }
   try {
-    const data = await api('/api/auth/register', {
-      method: 'POST',
-      json: { name: val('reg-name'), email: val('reg-email'), password: val('reg-password') },
-    });
-    localStorage.setItem(TOKEN_KEY, data.token);
-    closeAuth();
-    await enterApp();
-  } catch (e) { err.innerText = e.message; }
+    const data = await apiRegister(name, email, pwd);
+    setToken(data.access_token);
+    currentUser = data.user;
+  } catch (e) { err.innerText = e.message; return; }
+  closeAuth();
+  await enterApp();
 }
 
 async function login() {
+  const email = val('login-email').trim().toLowerCase();
+  const pwd = val('login-password');
   const err = document.getElementById('login-error');
   err.innerText = '';
+  if (!email || !pwd) { err.innerText = 'Введите email и пароль.'; return; }
   try {
-    const data = await api('/api/auth/login', {
-      method: 'POST',
-      json: { email: val('login-email'), password: val('login-password') },
-    });
-    localStorage.setItem(TOKEN_KEY, data.token);
-    closeAuth();
-    await enterApp();
-  } catch (e) { err.innerText = e.message; }
+    const data = await apiLogin(email, pwd);
+    setToken(data.access_token);
+    currentUser = data.user;
+  } catch (e) { err.innerText = e.message; return; }
+  closeAuth();
+  await enterApp();
 }
 
-async function guestLogin() {
-  try {
-    const data = await api('/api/auth/demo', { method: 'POST' });
-    localStorage.setItem(TOKEN_KEY, data.token);
-    closeAuth();
-    await enterApp();
-  } catch (e) { toast('Не удалось войти в демо: ' + e.message, 'error'); }
-}
-
-async function logout() {
-  try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* сессия уже истекла */ }
-  localStorage.removeItem(TOKEN_KEY);
+function logout() {
+  clearToken();
+  currentUser = null;
+  medsCache = [];
+  remindersCache = [];
+  familyCache = [];
   closeApp();
 }
 
 function renderProfile() {
-  if (!state.user) return;
-  document.getElementById('profile-name').innerText = state.user.name;
-  document.getElementById('profile-email').innerText = state.user.email;
+  if (!currentUser) return;
+  document.getElementById('profile-name').innerText = currentUser.name;
+  document.getElementById('profile-email').innerText = currentUser.email;
 }
 
 function openProfileModal() {
-  if (!state.user) return;
-  setVal('prof-name', state.user.name);
-  setVal('prof-email', state.user.email);
+  if (!currentUser) return;
+  setVal('prof-name', currentUser.name);
+  setVal('prof-email', currentUser.email);
   setVal('prof-password', '');
   document.getElementById('prof-error').innerText = '';
   document.getElementById('profile-modal').classList.add('active');
@@ -157,20 +136,28 @@ function openProfileModal() {
 function closeProfileModal() { document.getElementById('profile-modal').classList.remove('active'); }
 
 async function saveProfile() {
+  const name = val('prof-name').trim();
+  const newEmail = val('prof-email').trim().toLowerCase();
+  const newPwd = val('prof-password');
   const err = document.getElementById('prof-error');
   err.innerText = '';
+
+  if (!name || !newEmail) { err.innerText = 'Заполните имя и email.'; return; }
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(newEmail)) { err.innerText = 'Некорректный email.'; return; }
+  if (newPwd && newPwd.length < 4) { err.innerText = 'Пароль должен быть минимум 4 символа.'; return; }
+
+  const payload = { name, email: newEmail };
+  if (newPwd) payload.password = newPwd;
   try {
-    state.user = await api('/api/me', {
-      method: 'PATCH',
-      json: { name: val('prof-name'), email: val('prof-email'), password: val('prof-password') },
-    });
-    closeProfileModal();
-    renderProfile();
-    toast('Профиль сохранён ✓');
-  } catch (e) { err.innerText = e.message; }
+    currentUser = await apiUpdateProfile(payload); // сервер сам поменяет и email, и пароль
+  } catch (e) { err.innerText = e.message; return; }
+  closeProfileModal();
+  renderProfile();
 }
 
-// ===== СТАТУС ЛЕКАРСТВА =====
+// ===== ЛЕКАРСТВА (данные приходят с сервера) =====
+function getMedicines() { return medsCache; }
+
 function getStatus(expiry) {
   if (!expiry) return 'ok';
   const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -192,7 +179,7 @@ function setFilter(f) {
 function renderMedicines() {
   const grid = document.getElementById('medicines-grid');
   const q = (val('search-input') || '').toLowerCase().trim();
-  const list = state.medicines.filter(m => {
+  let list = getMedicines().filter(m => {
     const matches = !q || (m.name || '').toLowerCase().includes(q) || (m.purpose || '').toLowerCase().includes(q);
     return matches && (currentFilter === 'all' || getStatus(m.expiry) === currentFilter);
   });
@@ -201,8 +188,8 @@ function renderMedicines() {
     grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">
       <div class="empty-icon">💊</div>
       <h3>Ничего не найдено</h3>
-      <p>${state.medicines.length === 0 ? 'Добавьте первое лекарство — и оно появится здесь.' : 'Попробуйте изменить поиск или фильтр.'}</p>
-      ${state.medicines.length === 0 ? '<button class="btn-primary" onclick="openModal()">+ Добавить лекарство</button>' : ''}
+      <p>${getMedicines().length === 0 ? 'Добавьте первое лекарство — и оно появится здесь.' : 'Попробуйте изменить поиск или фильтр.'}</p>
+      ${getMedicines().length === 0 ? '<button class="btn-primary" onclick="openModal()">+ Добавить лекарство</button>' : ''}
     </div>`;
     return;
   }
@@ -212,12 +199,12 @@ function renderMedicines() {
     return `<div class="med-card ${st}">
       <div class="med-header"><h3>${esc(m.name)}</h3><span class="badge ${st}">${STATUS_LABELS[st]}</span></div>
       <p><strong>Назначение:</strong> ${esc(m.purpose) || '—'}</p>
-      <p><strong>Количество:</strong> ${m.quantity} ${esc(m.unit)}</p>
+      <p><strong>Количество:</strong> ${m.quantity ?? '—'} ${esc(m.unit)}</p>
       <p><strong>Годен до:</strong> ${formatDate(m.expiry)}</p>
       ${m.dosage ? `<p><strong>Дозировка:</strong> ${esc(m.dosage)}</p>` : ''}
       <div class="med-actions">
-        <button class="btn-mini" onclick="editMedicine(${m.id})">Изменить</button>
-        <button class="btn-mini danger" onclick="deleteMedicine(${m.id})">Удалить</button>
+        <button class="btn-mini" onclick="editMedicine('${m.id}')">Изменить</button>
+        <button class="btn-mini danger" onclick="deleteMedicine('${m.id}')">Удалить</button>
       </div>
     </div>`;
   }).join('');
@@ -225,94 +212,82 @@ function renderMedicines() {
 
 async function saveMedicine() {
   const name = val('med-name').trim();
-  const data = {
-    name,
-    purpose: val('med-purpose').trim(),
-    quantity: val('med-quantity'),
-    unit: val('med-unit'),
-    expiry: val('med-expiry'),
-    dosage: val('med-dosage').trim(),
-  };
-  if (!name || !data.quantity || !data.expiry) {
-    toast('Заполните название, количество и срок годности.', 'error');
+  const purpose = val('med-purpose').trim();
+  const quantity = val('med-quantity').trim();
+  const unit = val('med-unit');
+  const expiry = val('med-expiry');
+  const dosage = val('med-dosage').trim();
+
+  if (!name || !quantity || !expiry) {
+    alert('Заполните название, количество и срок годности.');
     return;
   }
+
   const editId = val('med-edit-id');
+  const data = { name, purpose, quantity: Number(quantity), unit, expiry, dosage };
+
   try {
-    if (editId) {
-      const updated = await api('/api/medicines/' + editId, { method: 'PUT', json: data });
-      const i = state.medicines.findIndex(x => x.id == editId);
-      if (i >= 0) state.medicines[i] = updated;
-    } else {
-      state.medicines.push(await api('/api/medicines', { method: 'POST', json: data }));
-    }
-    closeModal();
-    renderMedicines();
-  } catch (e) { toast(e.message, 'error'); }
+    if (editId) await apiUpdateMedicine(editId, data);
+    else await apiAddMedicine(data);
+    medsCache = await apiMedicines();
+  } catch (e) { alert(e.message); return; }
+  closeModal();
+  renderMedicines();
 }
 
 function editMedicine(id) {
-  const m = state.medicines.find(x => x.id == id);
+  const m = getMedicines().find(x => String(x.id) === String(id));
   if (!m) return;
   setVal('med-edit-id', m.id);
   setVal('med-name', m.name);
-  setVal('med-purpose', m.purpose);
-  setVal('med-quantity', m.quantity);
-  setVal('med-unit', m.unit);
-  setVal('med-expiry', m.expiry);
-  setVal('med-dosage', m.dosage);
+  setVal('med-purpose', m.purpose || '');
+  setVal('med-quantity', m.quantity ?? '');
+  setVal('med-unit', m.unit || '');
+  setVal('med-expiry', m.expiry || '');
+  setVal('med-dosage', m.dosage || '');
   document.getElementById('modal-title').innerText = 'Изменить лекарство';
   openModal();
 }
 
 async function deleteMedicine(id) {
-  const m = state.medicines.find(x => x.id == id);
+  const m = getMedicines().find(x => String(x.id) === String(id));
   if (!m) return;
   if (!confirm(`Удалить «${m.name}»?`)) return;
   try {
-    await api('/api/medicines/' + id, { method: 'DELETE' });
-    state.medicines = state.medicines.filter(x => x.id != id);
-    renderMedicines();
-  } catch (e) { toast(e.message, 'error'); }
+    await apiDeleteMedicine(m.id);
+    medsCache = await apiMedicines();
+  } catch (e) { alert(e.message); return; }
+  renderMedicines();
 }
 
 // ===== ПЕРЕХОД МЕЖДУ ЭКРАНАМИ =====
-function openApp() {
-  if (!localStorage.getItem(TOKEN_KEY)) { openAuth(); return; }
-  enterApp();
-}
-
-async function enterApp() {
+async function openApp() {
+  if (!getToken()) { openAuth(); return; }
   try {
-    const [user, meds, rems, fam, integrations] = await Promise.all([
-      api('/api/me'),
-      api('/api/medicines'),
-      api('/api/reminders'),
-      api('/api/family'),
-      api('/api/integrations'),
-    ]);
-    state.user = user;
-    state.medicines = meds;
-    state.reminders = rems;
-    state.family = fam;
-    state.integrations = integrations;
+    currentUser = await apiMe(); // проверяем, что токен ещё живой
   } catch (e) {
-    localStorage.removeItem(TOKEN_KEY);
-    toast('Сервер недоступен или сессия истекла. Войдите заново.', 'error');
+    clearToken();
+    currentUser = null;
     openAuth();
     return;
   }
-
+  await enterApp();
+}
+async function enterApp() {
   document.getElementById('landing').classList.remove('active');
   document.getElementById('app').classList.add('active');
   if (document.getElementById('bg-blobs')) document.getElementById('bg-blobs').style.display = 'none';
   window.scrollTo(0, 0);
+  try {
+    await loadAllData();
+  } catch (e) {
+    alert(e.message); // сервер недоступен — покажем пустые списки
+  }
   renderProfile();
   renderMedicines();
   renderReminders();
   renderFamily();
 }
-
 function closeApp() {
   document.getElementById('app').classList.remove('active');
   document.getElementById('landing').classList.add('active');
@@ -335,7 +310,7 @@ function switchTab(name) {
 
 // ===== МОДАЛКИ =====
 function openModal() {
-  setVal('med-edit-id', '');
+  document.getElementById('med-edit-id').value = '';
   document.getElementById('modal-title').innerText = 'Добавить лекарство';
   ['med-name', 'med-purpose', 'med-quantity', 'med-expiry', 'med-dosage'].forEach(id => setVal(id, ''));
   document.getElementById('modal').classList.add('active');
@@ -359,9 +334,11 @@ const observer = new IntersectionObserver(entries => {
 document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 
 // ===== НАПОМИНАНИЯ =====
+function getReminders() { return remindersCache; }
+
 function renderReminders() {
   const container = document.getElementById('reminders-list');
-  const list = state.reminders;
+  const list = getReminders();
   if (list.length === 0) {
     container.innerHTML = `<div class="empty-state">
       <div class="empty-icon">🔔</div>
@@ -373,48 +350,50 @@ function renderReminders() {
   }
   container.innerHTML = list.map(r => `<div class="reminder-item">
     <div class="reminder-icon">💊</div>
-    <div class="reminder-info"><h4>${esc(r.medicine)}</h4><p>${esc(r.time)}${r.note ? ' · ' + esc(r.note) : ''}</p></div>
-    <button class="btn-mini danger" onclick="deleteReminder(${r.id})">Удалить</button>
+    <div class="reminder-info"><h4>${esc(r.medicine_name)}</h4><p>${r.time}${r.note ? ' · ' + esc(r.note) : ''}</p></div>
+    <button class="btn-mini danger" onclick="deleteReminder('${r.id}')">Удалить</button>
   </div>`).join('');
 }
-
 function openReminderModal() {
   const sel = document.getElementById('rem-medicine');
-  sel.innerHTML = state.medicines.length
-    ? state.medicines.map(m => `<option>${esc(m.name)}</option>`).join('')
+  const meds = getMedicines();
+  sel.innerHTML = meds.length
+    ? meds.map(m => `<option>${esc(m.name)}</option>`).join('')
     : '<option value="">Сначала добавьте лекарство</option>';
   setVal('rem-time', '');
   setVal('rem-note', '');
   document.getElementById('reminder-modal').classList.add('active');
 }
 function closeReminderModal() { document.getElementById('reminder-modal').classList.remove('active'); }
-
 async function saveReminder() {
   const medicine = val('rem-medicine');
   const time = val('rem-time');
   const note = val('rem-note').trim();
-  if (!medicine || !time) { toast('Выберите лекарство и время.', 'error'); return; }
+  if (!medicine || !time) { alert('Выберите лекарство и время.'); return; }
   try {
-    state.reminders.push(await api('/api/reminders', { method: 'POST', json: { medicine, time, note } }));
-    closeReminderModal();
-    renderReminders();
-  } catch (e) { toast(e.message, 'error'); }
+    await apiAddReminder({ medicine_name: medicine, time, note });
+    remindersCache = await apiReminders();
+  } catch (e) { alert(e.message); return; }
+  closeReminderModal();
+  renderReminders();
 }
-
 async function deleteReminder(id) {
   try {
-    await api('/api/reminders/' + id, { method: 'DELETE' });
-    state.reminders = state.reminders.filter(r => r.id != id);
-    renderReminders();
-  } catch (e) { toast(e.message, 'error'); }
+    await apiDeleteReminder(id);
+    remindersCache = await apiReminders();
+  } catch (e) { alert(e.message); return; }
+  renderReminders();
 }
 
 // ===== СЕМЬЯ =====
+function getFamily() { return familyCache; }
+
 function renderFamily() {
   const grid = document.getElementById('family-grid');
-  grid.innerHTML = state.family.map(f => `<div class="family-card">
+  const list = getFamily();
+  grid.innerHTML = list.map(f => `<div class="family-card">
     <div class="avatar">${esc(f.avatar)}</div><h3>${esc(f.name)}</h3><p class="subtitle">${esc(f.role) || 'член семьи'}</p>
-    <div class="med-actions"><button class="btn-mini danger" onclick="deleteFamilyMember(${f.id})">Удалить</button></div>
+    <div class="med-actions"><button class="btn-mini danger" onclick="deleteFamilyMember('${f.id}')">Удалить</button></div>
   </div>`).join('') + `<div class="family-card add" onclick="openFamilyModal()">
     <div class="avatar">+</div><h3>Добавить</h3>
   </div>`;
@@ -425,25 +404,39 @@ function openFamilyModal() {
   document.getElementById('family-modal').classList.add('active');
 }
 function closeFamilyModal() { document.getElementById('family-modal').classList.remove('active'); }
-
 async function saveFamilyMember() {
   const name = val('family-name').trim();
   const role = val('family-role').trim();
   const avatar = val('family-avatar');
-  if (!name) { toast('Введите имя.', 'error'); return; }
+  if (!name) { alert('Введите имя.'); return; }
   try {
-    state.family.push(await api('/api/family', { method: 'POST', json: { name, role, avatar } }));
-    closeFamilyModal();
-    renderFamily();
-  } catch (e) { toast(e.message, 'error'); }
+    await apiAddFamily({ name, role, avatar });
+    familyCache = await apiFamily();
+  } catch (e) { alert(e.message); return; }
+  closeFamilyModal();
+  renderFamily();
 }
-
 async function deleteFamilyMember(id) {
   try {
-    await api('/api/family/' + id, { method: 'DELETE' });
-    state.family = state.family.filter(f => f.id != id);
-    renderFamily();
-  } catch (e) { toast(e.message, 'error'); }
+    await apiDeleteFamily(id);
+    familyCache = await apiFamily();
+  } catch (e) { alert(e.message); return; }
+  renderFamily();
+}
+
+// ===== ТОСТЫ =====
+function toast(text, type = 'info') {
+  let box = document.getElementById('toast');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'toast';
+    document.body.appendChild(box);
+  }
+  box.textContent = text;
+  box.className = 'toast ' + type;
+  box.classList.add('show');
+  clearTimeout(box._timer);
+  box._timer = setTimeout(() => box.classList.remove('show'), 3500);
 }
 
 // ===== ИИ: РАСПОЗНАВАНИЕ ПО ФОТО =====
@@ -476,20 +469,21 @@ async function recognizePhoto() {
   try {
     const form = new FormData();
     form.append('file', aiPhotoFile);
-    const res = await fetch('/api/ai/recognize', { method: 'POST', body: form });
+    const res = await fetch(API_BASE + '/ai/recognize', {
+      method: 'POST',
+      body: form,
+      headers: { 'ngrok-skip-browser-warning': 'true' },
+    });
     const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(data?.detail || `Ошибка сервера (${res.status})`);
+    if (!res.ok) throw new Error((data && data.detail) || ('Ошибка сервера: ' + res.status));
     if (data.recognized) {
-      setVal('photo-result', '✓ ' + data.fields.name + (data.fields.dosage ? ' · ' + data.fields.dosage : ''));
+      toast('Распознано: ' + data.fields.name);
       // Открываем форму добавления с уже заполненными полями
-      setVal('med-edit-id', '');
-      document.getElementById('modal-title').innerText = 'Добавить лекарство';
-      ['med-quantity', 'med-expiry'].forEach(id => setVal(id, ''));
+      openModal();
       setVal('med-name', data.fields.name);
       setVal('med-purpose', data.fields.purpose);
       setVal('med-dosage', data.fields.dosage);
       closePhotoModal();
-      document.getElementById('modal').classList.add('active');
     } else {
       setVal('photo-result', data.message);
     }
@@ -520,12 +514,11 @@ function closeTelegramModal() {
   clearInterval(tgPollTimer);
 }
 
-async function refreshTelegramModal(showSpin) {
+async function refreshTelegramModal(showSpin = true) {
   const body = document.getElementById('telegram-body');
   if (showSpin) body.innerHTML = '<p class="subtitle" style="text-align:center">Загружаю…</p>';
   try {
-    const status = await api('/api/telegram/status');
-    state.tgStatus = status;
+    const status = await api('/telegram/status');
     renderTelegramModal(status);
   } catch (e) {
     body.innerHTML = `<p class="auth-error">${esc(e.message)}</p>`;
@@ -568,7 +561,7 @@ function renderTelegramModal(status) {
 
 async function telegramGenerateCode() {
   try {
-    const data = await api('/api/telegram/link-code', { method: 'POST' });
+    const data = await api('/telegram/link-code', { method: 'POST', body: {} });
     document.getElementById('tg-generate-box').style.display = 'none';
     const box = document.getElementById('tg-code-box');
     box.style.display = 'block';
@@ -579,7 +572,7 @@ async function telegramGenerateCode() {
 
 async function telegramTest() {
   try {
-    await api('/api/telegram/test', { method: 'POST' });
+    await api('/telegram/test', { method: 'POST', body: {} });
     toast('Отправлено — проверь Telegram ✓');
   } catch (e) { toast(e.message, 'error'); }
 }
@@ -587,7 +580,7 @@ async function telegramTest() {
 async function telegramUnlink() {
   if (!confirm('Отвязать Telegram? Напоминания больше не будут приходить.')) return;
   try {
-    await api('/api/telegram/unlink', { method: 'POST' });
+    await api('/telegram/unlink', { method: 'POST', body: {} });
     await refreshTelegramModal(true);
   } catch (e) { toast(e.message, 'error'); }
 }

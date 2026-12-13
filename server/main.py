@@ -3,9 +3,10 @@
 #   авторизация, CRUD лекарств/напоминаний/семьи,
 #   ИИ-распознавание по фото (нужен ключ в .env),
 #   привязка Telegram-бота (нужен токен в .env).
+# Контракт эндпоинтов совпадает с api.js во фронтенде.
 import hashlib
+import re
 import secrets
-import tempfile
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -47,6 +48,9 @@ def public_user(user) -> dict:
     return {"id": user["id"], "name": user["name"], "email": user["email"]}
 
 
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
 # ===== lifespan: инициализация базы + фоновые задачи бота =====
 
 @asynccontextmanager
@@ -60,8 +64,8 @@ async def lifespan(app: FastAPI):
             print(f"[telegram] {e}")
         if BOT_USERNAME:
             print(f"[telegram] бот запущен: @{BOT_USERNAME}")
-            app.state.bot_task = asyncio_create_task(notifier.bot_polling_loop())
-            app.state.scheduler_task = asyncio_create_task(notifier.scheduler_loop())
+            app.state.bot_task = _create_task(notifier.bot_polling_loop())
+            app.state.scheduler_task = _create_task(notifier.scheduler_loop())
         else:
             print("[telegram] токен задан, но Telegram API недоступен — уведомления выключены")
     else:
@@ -75,7 +79,7 @@ async def lifespan(app: FastAPI):
             task.cancel()
 
 
-def asyncio_create_task(coro):
+def _create_task(coro):
     import asyncio
     return asyncio.create_task(coro)
 
@@ -85,15 +89,14 @@ app = FastAPI(title="Capsula API", lifespan=lifespan)
 
 # ===== АВТОРИЗАЦИЯ =====
 
-@app.post("/api/auth/register")
+@app.post("/register")
 def register(body: dict):
     name = (body.get("name") or "").strip()
     email = (body.get("email") or "").strip().lower()
     password = body.get("password") or ""
     if not name or not email or not password:
         raise HTTPException(400, "Заполните все поля.")
-    import re
-    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+    if not EMAIL_RE.match(email):
         raise HTTPException(400, "Некорректный email.")
     if len(password) < 4:
         raise HTTPException(400, "Пароль должен быть минимум 4 символа.")
@@ -103,10 +106,10 @@ def register(body: dict):
     user = database.create_user(name, email, hash_password(password, salt), salt)
     token = secrets.token_hex(32)
     database.create_session(user["id"], token)
-    return {"token": token, "user": public_user(user)}
+    return {"access_token": token, "user": public_user(user)}
 
 
-@app.post("/api/auth/login")
+@app.post("/login")
 def login(body: dict):
     email = (body.get("email") or "").strip().lower()
     password = body.get("password") or ""
@@ -117,57 +120,21 @@ def login(body: dict):
         raise HTTPException(400, "Неверный email или пароль.")
     token = secrets.token_hex(32)
     database.create_session(user["id"], token)
-    return {"token": token, "user": public_user(user)}
+    return {"access_token": token, "user": public_user(user)}
 
 
-@app.post("/api/auth/demo")
-def demo_login():
-    """Демо-вход: создаёт (при необходимости) демо-пользователя с примерами."""
-    email = "guest@capsula.ru"
-    user = database.get_user_by_email(email)
-    if not user:
-        salt = make_salt()
-        user = database.create_user("Гость", email, hash_password("guest123", salt), salt)
-        _seed_demo(user["id"])
-    token = secrets.token_hex(32)
-    database.create_session(user["id"], token)
-    return {"token": token, "user": public_user(user)}
-
-
-def _seed_demo(user_id: int) -> None:
-    import datetime
-    plus = lambda d: (datetime.date.today() + datetime.timedelta(days=d)).isoformat()
-    for med in [
-        {"name": "Парацетамол", "purpose": "головная боль, температура", "quantity": 12, "unit": "таб.", "expiry": plus(200), "dosage": "500 мг"},
-        {"name": "Витамин С", "purpose": "иммунитет", "quantity": 8, "unit": "таб.", "expiry": plus(10), "dosage": ""},
-        {"name": "Аспирин", "purpose": "боль, жар", "quantity": 5, "unit": "таб.", "expiry": "2024-01-01", "dosage": ""},
-        {"name": "Магний B6", "purpose": "нервы, сон", "quantity": 40, "unit": "капс.", "expiry": plus(500), "dosage": ""},
-    ]:
-        database.insert_item("medicines", user_id, {**med, "created_at": database.now_iso()})
-    for rem in [
-        {"medicine": "Парацетамол", "time": "08:00", "note": "После завтрака"},
-        {"medicine": "Витамин С", "time": "20:00", "note": ""},
-    ]:
-        database.insert_item("reminders", user_id, rem)
-    for member in [
-        {"name": "Мама", "role": "мама", "avatar": "👵"},
-        {"name": "Артём", "role": "сын", "avatar": "👦"},
-    ]:
-        database.insert_item("family", user_id, member)
-
-
-@app.post("/api/auth/logout")
+@app.post("/logout")
 def logout(auth_data: dict = Depends(auth)):
     database.delete_session(auth_data["token"])
     return {"ok": True}
 
 
-@app.get("/api/me")
+@app.get("/me")
 def me(auth_data: dict = Depends(auth)):
     return public_user(auth_data["user"])
 
 
-@app.patch("/api/me")
+@app.put("/me")
 def update_me(body: dict, auth_data: dict = Depends(auth)):
     user = auth_data["user"]
     name = (body.get("name") or "").strip()
@@ -175,8 +142,7 @@ def update_me(body: dict, auth_data: dict = Depends(auth)):
     password = body.get("password") or ""
     if not name or not email:
         raise HTTPException(400, "Заполните имя и email.")
-    import re
-    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+    if not EMAIL_RE.match(email):
         raise HTTPException(400, "Некорректный email.")
     if password and len(password) < 4:
         raise HTTPException(400, "Пароль должен быть минимум 4 символа.")
@@ -194,12 +160,12 @@ def update_me(body: dict, auth_data: dict = Depends(auth)):
 
 # ===== CRUD: лекарства / напоминания / семья =====
 
-@app.get("/api/medicines")
+@app.get("/medicines")
 def medicines_list(auth_data: dict = Depends(auth)):
     return database.list_items("medicines", auth_data["user"]["id"])
 
 
-@app.post("/api/medicines", status_code=201)
+@app.post("/medicines", status_code=201)
 def medicines_create(body: dict, auth_data: dict = Depends(auth)):
     name = (body.get("name") or "").strip()
     if not name:
@@ -216,7 +182,7 @@ def medicines_create(body: dict, auth_data: dict = Depends(auth)):
     return database.insert_item("medicines", auth_data["user"]["id"], data)
 
 
-@app.put("/api/medicines/{item_id}")
+@app.put("/medicines/{item_id}")
 def medicines_update(item_id: int, body: dict, auth_data: dict = Depends(auth)):
     name = (body.get("name") or "").strip()
     if not name:
@@ -235,43 +201,49 @@ def medicines_update(item_id: int, body: dict, auth_data: dict = Depends(auth)):
     return item
 
 
-@app.delete("/api/medicines/{item_id}")
+@app.delete("/medicines/{item_id}", status_code=204)
 def medicines_delete(item_id: int, auth_data: dict = Depends(auth)):
     if not database.delete_item("medicines", item_id, auth_data["user"]["id"]):
         raise HTTPException(404, "Лекарство не найдено.")
-    return {"ok": True}
+    return None
 
 
-@app.get("/api/reminders")
+@app.get("/reminders")
 def reminders_list(auth_data: dict = Depends(auth)):
-    return database.list_items("reminders", auth_data["user"]["id"])
+    return [_rem_view(r) for r in database.list_items("reminders", auth_data["user"]["id"])]
 
 
-@app.post("/api/reminders", status_code=201)
+@app.post("/reminders", status_code=201)
 def reminders_create(body: dict, auth_data: dict = Depends(auth)):
-    medicine = (body.get("medicine") or "").strip()
+    medicine_name = (body.get("medicine_name") or body.get("medicine") or "").strip()
     time_ = (body.get("time") or "").strip()
-    if not medicine or not time_:
+    if not medicine_name or not time_:
         raise HTTPException(400, "Выберите лекарство и время.")
-    return database.insert_item(
+    item = database.insert_item(
         "reminders", auth_data["user"]["id"],
-        {"medicine": medicine, "time": time_, "note": (body.get("note") or "").strip()},
+        {"medicine": medicine_name, "time": time_, "note": (body.get("note") or "").strip()},
     )
+    return _rem_view(item)
 
 
-@app.delete("/api/reminders/{item_id}")
+@app.delete("/reminders/{item_id}", status_code=204)
 def reminders_delete(item_id: int, auth_data: dict = Depends(auth)):
     if not database.delete_item("reminders", item_id, auth_data["user"]["id"]):
         raise HTTPException(404, "Напоминание не найдено.")
-    return {"ok": True}
+    return None
 
 
-@app.get("/api/family")
+def _rem_view(row: dict) -> dict:
+    # во фронтенде поле называется medicine_name
+    return {"id": row["id"], "medicine_name": row["medicine"], "time": row["time"], "note": row["note"]}
+
+
+@app.get("/family")
 def family_list(auth_data: dict = Depends(auth)):
     return database.list_items("family", auth_data["user"]["id"])
 
 
-@app.post("/api/family", status_code=201)
+@app.post("/family", status_code=201)
 def family_create(body: dict, auth_data: dict = Depends(auth)):
     name = (body.get("name") or "").strip()
     if not name:
@@ -282,11 +254,11 @@ def family_create(body: dict, auth_data: dict = Depends(auth)):
     )
 
 
-@app.delete("/api/family/{item_id}")
+@app.delete("/family/{item_id}", status_code=204)
 def family_delete(item_id: int, auth_data: dict = Depends(auth)):
     if not database.delete_item("family", item_id, auth_data["user"]["id"]):
         raise HTTPException(404, "Член семьи не найден.")
-    return {"ok": True}
+    return None
 
 
 def _to_number(value) -> float:
@@ -298,7 +270,7 @@ def _to_number(value) -> float:
 
 # ===== ИНТЕГРАЦИИ: статус, ИИ, Telegram =====
 
-@app.get("/api/integrations")
+@app.get("/integrations")
 def integrations_status():
     return {
         "ai": {
@@ -312,7 +284,7 @@ def integrations_status():
     }
 
 
-@app.post("/api/ai/recognize")
+@app.post("/ai/recognize")
 async def ai_recognize(file: UploadFile = File(...)):
     """Распознавание упаковки по фото. Без ключа в .env вернёт подсказку."""
     image = await file.read()
@@ -330,7 +302,7 @@ async def _recognize_in_thread(image: bytes, mime: str) -> dict:
     return await asyncio.to_thread(integrations.recognize_medicine, image, mime)
 
 
-@app.get("/api/telegram/status")
+@app.get("/telegram/status")
 def telegram_status(auth_data: dict = Depends(auth)):
     chat_id = database.get_chat_id(auth_data["user"]["id"])
     return {
@@ -340,7 +312,7 @@ def telegram_status(auth_data: dict = Depends(auth)):
     }
 
 
-@app.post("/api/telegram/link-code")
+@app.post("/telegram/link-code")
 def telegram_link_code(auth_data: dict = Depends(auth)):
     if not config.telegram_configured():
         raise HTTPException(400, "Бот не настроен: задайте TELEGRAM_BOT_TOKEN в .env и перезапустите сервер.")
@@ -349,13 +321,13 @@ def telegram_link_code(auth_data: dict = Depends(auth)):
     return {"code": code, "bot_username": BOT_USERNAME}
 
 
-@app.post("/api/telegram/unlink")
+@app.post("/telegram/unlink")
 def telegram_unlink(auth_data: dict = Depends(auth)):
     database.unlink_chat(auth_data["user"]["id"])
     return {"ok": True}
 
 
-@app.post("/api/telegram/test")
+@app.post("/telegram/test")
 def telegram_test(auth_data: dict = Depends(auth)):
     chat_id = database.get_chat_id(auth_data["user"]["id"])
     if not chat_id:
