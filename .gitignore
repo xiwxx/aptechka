@@ -1,0 +1,12 @@
+# секреты и база данных
+.env
+data/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# система
+Thumbs.db
+.DS_Store
