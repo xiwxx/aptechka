@@ -296,7 +296,7 @@ function closeApp() {
 }
 
 // ===== ПЕРЕКЛЮЧЕНИЕ ВКЛАДОК =====
-function switchTab(name) {
+async function switchTab(name) {
   document.querySelectorAll('.side-link').forEach(l => l.classList.remove('active'));
   document.querySelector(`.side-link[data-tab="${name}"]`).classList.add('active');
 
@@ -305,6 +305,14 @@ function switchTab(name) {
   if (targetSection) {
     targetSection.classList.add('active');
     window.scrollTo(0, 0);
+  }
+
+  // свежие данные с сервера: в базе количество могли изменить из Telegram-бота
+  if (name === 'medicines') {
+    try {
+      medsCache = await apiMedicines();
+      renderMedicines();
+    } catch { /* сервер недоступен — покажем кэш */ }
   }
 }
 
