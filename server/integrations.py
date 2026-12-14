@@ -18,8 +18,8 @@ DEFAULT_MODELS = {
     "openai": "gpt-4o-mini",
 }
 
-# Адреса GigaChat (можно переопределить через AI_BASE_URL)
-GIGA_API_BASE = "https://api.giga.chat/v1"
+# Адрес GigaChat (можно переопределить через AI_BASE_URL) — проверен, работает
+GIGA_API_BASE = "https://gigachat.devices.sberbank.ru/api/v1"
 
 
 def _http_json(url: str, payload: dict, headers: dict, unverified_tls: bool = False) -> dict:
@@ -113,23 +113,24 @@ def recognize_medicine(image_bytes: bytes, mime_type: str) -> dict:
 
     try:
         if config.AI_PROVIDER == "gigachat":
-            model = config.AI_MODEL or DEFAULT_MODELS["gigachat"]
+            base = config.AI_BASE_URL or GIGA_API_BASE
+            token = _gigachat_token()
+            file_id = _gigachat_upload_image(token, image_bytes, mime_type)
+            model = config.AI_MODEL or "GigaChat-2-Pro"
             raw = _http_json(
-                "https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+                f"{base}/chat/completions",
                 {
                     "model": model,
                     "messages": [
                         {
                             "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt},
-                                {"type": "image_url", "image_url": {"url": image_url}},
-                            ],
+                            "content": prompt,
+                            "attachments": [file_id],
                         }
                     ],
                     "max_tokens": 500,
                 },
-                {"Authorization": f"Bearer {_gigachat_token()}"},
+                {"Authorization": f"Bearer {token}"},
                 unverified_tls=True,
             )
             text = raw["choices"][0]["message"]["content"]
