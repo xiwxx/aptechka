@@ -66,6 +66,12 @@ def init_db() -> None:
                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 expires_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS snoozes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                reminder_id INTEGER NOT NULL REFERENCES reminders(id) ON DELETE CASCADE,
+                fire_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS notifications_log (
                 user_id INTEGER NOT NULL,
                 kind TEXT NOT NULL,      -- 'reminder' | 'expiry'
@@ -236,6 +242,48 @@ def all_linked_users() -> list[dict]:
     return [dict(r) for r in rows]
 
 
+# ===== отложенные напоминания (кнопка «Через 10 минут») =====
+
+def add_snooze(user_id: int, reminder_id: int, minutes: int) -> None:
+    import datetime
+    fire_at = (datetime.datetime.now() + datetime.timedelta(minutes=minutes)).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+    with get_db() as db:
+        db.execute(
+            "INSERT INTO snoozes (user_id, reminder_id, fire_at) VALUES (?, ?, ?)",
+            (user_id, reminder_id, fire_at),
+        )
+
+
+def due_snoozes() -> list[dict]:
+    """Все отложенные напоминания, время которых уже пришло."""
+    import datetime
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT * FROM snoozes WHERE fire_at <= ? ORDER BY fire_at", (now,)
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def due_snoozes_for_user(user_id: int) -> list[dict]:
+    """Отложенные напоминания конкретного пользователя, время которых пришло."""
+    import datetime
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as db:
+        rows = db.execute(
+            "SELECT * FROM snoozes WHERE user_id = ? AND fire_at <= ? ORDER BY fire_at",
+            (user_id, now),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delete_snooze(snooze_id: int) -> None:
+    with get_db() as db:
+        db.execute("DELETE FROM snoozes WHERE id = ?", (snooze_id,))
+
+
 # ===== журнал уведомлений (чтобы не слать одно и то же) =====
 
 def notification_sent(user_id: int, kind: str, item_id: str, day: str) -> bool:
@@ -261,6 +309,30 @@ def user_medicines_raw(user_id: int) -> list[dict]:
 
 def user_reminders_raw(user_id: int) -> list[dict]:
     return list_items("reminders", user_id)
+
+
+def get_reminder_by_id(reminder_id: int) -> sqlite3.Row | None:
+    with get_db() as db:
+        return db.execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+
+
+def decrement_medicine(user_id: int, name: str) -> tuple[sqlite3.Row, int] | None:
+    """Уменьшает запас лекарства с таким названием на 1 (не ниже нуля).
+
+    Возвращает (лекарство, новое количество) или None, если не найдено.
+    """
+    with get_db() as db:
+        row = db.execute(
+            "SELECT * FROM medicines WHERE user_id = ? AND LOWER(name) = LOWER(?) ORDER BY id LIMIT 1",
+            (user_id, name),
+        ).fetchone()
+        if not row:
+            return None
+        new_qty = max(float(row["quantity"]) - 1, 0)
+        db.execute("UPDATE medicines SET quantity = ? WHERE id = ?", (new_qty, row["id"]))
+        updated = dict(row)
+    updated["quantity"] = new_qty
+    return updated, new_qty
 
 
 def dump_debug() -> str:

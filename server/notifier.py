@@ -69,11 +69,28 @@ def check_and_send_once() -> int:
             if rem["note"]:
                 text += f"\n📝 {rem['note']}"
             try:
-                integrations.send_message(chat_id, text)
+                integrations.send_reminder(chat_id, text, rem["id"])
                 database.mark_notification(user_id, "reminder", rem["id"], today)
                 sent += 1
             except integrations.TelegramError:
                 traceback.print_exc()
+
+        # --- отложенные напоминания (кнопка «Через 10 минут») ---
+        for snooze in database.due_snoozes_for_user(user_id):
+            rem = database.get_reminder_by_id(snooze["reminder_id"])
+            if not rem or rem["user_id"] != user_id:
+                database.delete_snooze(snooze["id"])
+                continue
+            text = f"⏰ <b>Возвращаюсь!</b> Пора принять <b>{rem['medicine']}</b>"
+            if rem["note"]:
+                text += f"\n📝 {rem['note']}"
+            try:
+                integrations.send_reminder(chat_id, text, rem["id"])
+            except integrations.TelegramError:
+                traceback.print_exc()
+                continue
+            database.delete_snooze(snooze["id"])
+            sent += 1
 
         # --- предупреждение о сроках годности (раз в день) ---
         meds = database.user_medicines_raw(user_id)

@@ -154,12 +154,100 @@ def send_message(chat_id: str, text: str) -> None:
     tg_call("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
 
 
+def send_reminder(chat_id: str, text: str, reminder_id: int) -> None:
+    """Напоминание с кнопками «Принял / Не принял / Через 10 минут»."""
+    tg_call(
+        "sendMessage",
+        {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "reply_markup": {
+                "inline_keyboard": [[
+                    {"text": "✅ Принял", "callback_data": f"took:{reminder_id}"},
+                    {"text": "❌ Не принял", "callback_data": f"skip:{reminder_id}"},
+                ], [
+                    {"text": "⏰ Через 10 минут", "callback_data": f"snooze:{reminder_id}"},
+                ]]
+            },
+        },
+    )
+
+
+def _answer_callback(callback_id: str, text: str) -> None:
+    try:
+        tg_call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text})
+    except TelegramError:
+        pass
+
+
+def _edit_message(chat_id: str, message_id: str, text: str) -> None:
+    try:
+        tg_call(
+            "editMessageText",
+            {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "HTML"},
+        )
+    except TelegramError:
+        pass  # сообщение уже могли отредактировать — не критично
+
+
+def handle_callback_query(cb: dict) -> None:
+    """Нажатие на «✅ Принял» / «❌ Не принял» под напоминанием."""
+    kind, _, rem_id_raw = (cb.get("data") or "").partition(":")
+    if kind not in ("took", "skip", "snooze") or not rem_id_raw.isdigit():
+        return
+    message = cb.get("message") or {}
+    chat_id = str(message.get("chat", {}).get("id", ""))
+    if not chat_id:
+        return
+
+    # находим пользователя по чату
+    with database.get_db() as db:
+        link = db.execute(
+            "SELECT user_id FROM telegram_links WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+    if not link:
+        _answer_callback(cb["id"], "Сначала привяжи аптечку в приложении")
+        return
+    user_id = link["user_id"]
+
+    reminder = database.get_reminder_by_id(int(rem_id_raw))
+    if not reminder or reminder["user_id"] != user_id:
+        _answer_callback(cb["id"], "Это напоминание не найдено")
+        return
+
+    base_text = message.get("text") or "Напоминание"
+    if kind == "took":
+        result = database.decrement_medicine(user_id, reminder["medicine"])
+        if result:
+            med, qty = result
+            add = f"✅ <b>Принято</b>: {reminder['medicine']}\n📦 Осталось: {qty:g} {med['unit']}"
+            if qty == 0:
+                add += "\n⚠️ Запас закончился — пора в аптеку!"
+            note = "принято"
+        else:
+            add = f"✅ <b>Принято</b>: {reminder['medicine']}\n(не нашла это лекарство в аптечке — количество не меняла)"
+            note = "принято"
+    elif kind == "skip":
+        add = "❌ <b>Не принято</b> — записала, в следующий раз напомню"
+        note = "не принял"
+    else:  # snooze
+        database.add_snooze(user_id, reminder["id"], minutes=10)
+        add = "⏰ <b>Хорошо, напомню через 10 минут</b>"
+        note = "напомню через 10 минут"
+    _edit_message(chat_id, str(message.get("message_id", "")), base_text + "\n\n" + add)
+    _answer_callback(cb["id"], note)
+
+
 def new_link_code() -> str:
     return uuid.uuid4().hex[:8].upper()
 
 
 def handle_bot_update(update: dict) -> None:
-    """Обработка сообщения боту: поддерживаем /start с кодом привязки."""
+    """Обработка апдейтов бота: /start с кодом привязки + кнопки напоминаний."""
+    if update.get("callback_query"):
+        handle_callback_query(update["callback_query"])
+        return
     message = update.get("message") or update.get("channel_post")
     if not message:
         return
