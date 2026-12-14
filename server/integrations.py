@@ -14,10 +14,12 @@ from . import config, database
 # ===== ИИ =====
 
 DEFAULT_MODELS = {
-    "gigachat": "GigaChat-2-Max",
     "gemini": "gemini-2.0-flash",
     "openai": "gpt-4o-mini",
 }
+
+# Адреса GigaChat (можно переопределить через AI_BASE_URL)
+GIGA_API_BASE = "https://api.giga.chat/v1"
 
 
 def _http_json(url: str, payload: dict, headers: dict, unverified_tls: bool = False) -> dict:
@@ -53,6 +55,35 @@ def _gigachat_token() -> str:
     )
     with urllib.request.urlopen(req, timeout=30, context=ssl._create_unverified_context()) as resp:
         return json.loads(resp.read().decode("utf-8"))["access_token"]
+
+
+def _gigachat_upload_image(token: str, image_bytes: bytes, mime_type: str) -> str:
+    """Загружает картинку в хранилище GigaChat и возвращает её file_id."""
+    base = config.AI_BASE_URL or GIGA_API_BASE
+    boundary = "----capsula" + uuid.uuid4().hex
+    pre = (
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="purpose"\r\n\r\n'
+        "general\r\n"
+        f"--{boundary}\r\n"
+        'Content-Disposition: form-data; name="file"; filename="packaging"\r\n'
+        f"Content-Type: {mime_type}\r\n\r\n"
+    ).encode("utf-8")
+    post = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    body = pre + image_bytes + post
+
+    req = urllib.request.Request(
+        f"{base}/files",
+        data=body,
+        headers={
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=60, context=ssl._create_unverified_context()) as resp:
+        return json.loads(resp.read().decode("utf-8"))["id"]
 
 
 def recognize_medicine(image_bytes: bytes, mime_type: str) -> dict:
