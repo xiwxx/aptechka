@@ -8,9 +8,9 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
-# ИИ-распознавание: "gemini" или "openai" (пусто — функция отключена)
-AI_PROVIDER = os.getenv("AI_PROVIDER", "gemini").strip().lower()
-AI_API_KEY = os.getenv("AI_API_KEY", "").strip()
+# ИИ-распознавание: "gigachat" (работает в РФ), "gemini" или "openai"
+AI_PROVIDER = os.getenv("AI_PROVIDER", "gigachat").strip().lower()
+AI_API_KEY = os.getenv("AI_API_KEY", "").strip()  # ключ проекта (см. README)
 AI_MODEL = os.getenv("AI_MODEL", "").strip()  # пусто — возьмём модель по умолчанию
 
 # Telegram-бот
@@ -21,7 +21,7 @@ DB_PATH = ROOT / "data" / "capsula.db"
 
 
 def ai_configured() -> bool:
-    return bool(AI_API_KEY) and AI_PROVIDER in ("gemini", "openai")
+    return bool(AI_API_KEY) and AI_PROVIDER in ("gigachat", "gemini", "openai")
 
 
 def telegram_configured() -> bool:

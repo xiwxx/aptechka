@@ -58,12 +58,19 @@ python -m uvicorn server.main:app --port 8000
 
 ### ИИ-распознавание по фото
 
-```ini
-AI_PROVIDER=gemini        # или openai
-AI_API_KEY=<твой ключ>
-```
+По умолчанию настроен **GigaChat от Сбера** — работает из России без VPN, есть бесплатный личный тариф:
 
-Gemini-ключ берётся на [aistudio.google.com](https://aistudio.google.com/apikey), OpenAI — на [platform.openai.com](https://platform.openai.com/api-keys). После вставки ключа перезапусти сервер — кнопка «📷 Распознать по фото» начнёт работать.
+1. Зайди на [developers.sber.ru/giga-chat](https://developers.sber.ru/giga-chat) и войди по номеру телефона (Сбер ID)
+2. Создай проект: **«API GigaChat» → тариф «Предложение для физлиц (Pers)»** (бесплатный)
+3. В проекте открой вкладку с ключами и скопируй **Authorization Key**
+4. Впиши в `.env`:
+   ```ini
+   AI_PROVIDER=gigachat
+   AI_API_KEY=<Authorization Key>
+   ```
+5. Перезапусти сервер — кнопка «📷 Распознать по фото» заработает
+
+Альтернативы (если есть доступ): `AI_PROVIDER=gemini` с ключом от [aistudio.google.com](https://aistudio.google.com/apikey) или `AI_PROVIDER=openai` с ключом от [platform.openai.com](https://platform.openai.com/api-keys).
 
 ### Telegram-бот
 

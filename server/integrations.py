@@ -4,6 +4,7 @@
 import base64
 import json
 import re
+import ssl
 import urllib.parse
 import urllib.request
 import uuid
@@ -12,18 +13,46 @@ from . import config, database
 
 # ===== ИИ =====
 
-DEFAULT_MODELS = {"gemini": "gemini-2.0-flash", "openai": "gpt-4o-mini"}
+DEFAULT_MODELS = {
+    "gigachat": "GigaChat-2-Max",
+    "gemini": "gemini-2.0-flash",
+    "openai": "gpt-4o-mini",
+}
 
 
-def _http_json(url: str, payload: dict, headers: dict) -> dict:
+def _http_json(url: str, payload: dict, headers: dict, unverified_tls: bool = False) -> dict:
+    import ssl
+    context = None
+    if unverified_tls:
+        # Сбер использует российские TLS-сертификаты, которых нет
+        # в стандартном наборе Python — для их хостов отключаем проверку
+        context = ssl._create_unverified_context()
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=60, context=context) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _gigachat_token() -> str:
+    """Токен GigaChat живёт 30 минут — берём новый перед каждым запросом."""
+    payload = "scope=GIGACHAT_API_PERS".encode("utf-8")
+    req = urllib.request.Request(
+        "https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+        data=payload,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "RqUID": str(uuid.uuid4()),
+            "Authorization": f"Basic {config.AI_API_KEY}",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30, context=ssl._create_unverified_context()) as resp:
+        return json.loads(resp.read().decode("utf-8"))["access_token"]
 
 
 def recognize_medicine(image_bytes: bytes, mime_type: str) -> dict:
@@ -49,9 +78,31 @@ def recognize_medicine(image_bytes: bytes, mime_type: str) -> dict:
         "Если поле определить не удалось — поставь пустую строку."
     )
     b64 = base64.b64encode(image_bytes).decode("ascii")
+    image_url = f"data:{mime_type};base64,{b64}"
 
     try:
-        if config.AI_PROVIDER == "gemini":
+        if config.AI_PROVIDER == "gigachat":
+            model = config.AI_MODEL or DEFAULT_MODELS["gigachat"]
+            raw = _http_json(
+                "https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+                {
+                    "model": model,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": image_url}},
+                            ],
+                        }
+                    ],
+                    "max_tokens": 500,
+                },
+                {"Authorization": f"Bearer {_gigachat_token()}"},
+                unverified_tls=True,
+            )
+            text = raw["choices"][0]["message"]["content"]
+        elif config.AI_PROVIDER == "gemini":
             model = config.AI_MODEL or DEFAULT_MODELS["gemini"]
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
