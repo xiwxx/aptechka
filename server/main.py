@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -85,6 +86,15 @@ def _create_task(coro):
 
 
 app = FastAPI(title="Capsula API", lifespan=lifespan)
+
+# Сайт может открываться с GitHub Pages — разрешаем запросы с любого домена
+# (авторизация всё равно по токену, а сервер обычно крутится на домашнем ПК)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 # ===== АВТОРИЗАЦИЯ =====
