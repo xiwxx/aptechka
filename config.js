@@ -1,8 +1,8 @@
 // ===== АДРЕС СЕРВЕРА CAPSULA =====
 //
-// Сервер запускается на этом же компьютере (start.bat или команда в README):
-const API_BASE = 'http://localhost:8000';
+// Сервер работает на твоём ПК и торчит наружу через ngrok-туннель:
+// (в ngrok запущено: ngrok http --domain=germless-tinkling-freeload.ngrok-free.dev 8000)
+const API_BASE = 'https://germless-tinkling-freeload.ngrok-free.dev';
 //
-// Если нужен доступ с телефона/другого устройства — подними ngrok-туннель
-// до порта 8000 и временно подставь его адрес сюда, например:
-// const API_BASE = 'https://xxxx.ngrok-free.app';
+// Если надо работать только локально (без ngrok) — верни строку:
+// const API_BASE = 'http://localhost:8000';
