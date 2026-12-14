@@ -120,10 +120,11 @@ def recognize_medicine(image_bytes: bytes, mime_type: str) -> dict:
             }
             raw = _http_json(url, payload, {})
             text = raw["candidates"][0]["content"]["parts"][0]["text"]
-        else:  # openai-совместимый API
+        else:  # openai-совместимый API (OpenAI, Cloud.ru и подобные)
             model = config.AI_MODEL or DEFAULT_MODELS["openai"]
+            base = config.AI_BASE_URL or "https://api.openai.com/v1"
             raw = _http_json(
-                "https://api.openai.com/v1/chat/completions",
+                f"{base}/chat/completions",
                 {
                     "model": model,
                     "messages": [
@@ -133,7 +134,7 @@ def recognize_medicine(image_bytes: bytes, mime_type: str) -> dict:
                                 {"type": "text", "text": prompt},
                                 {
                                     "type": "image_url",
-                                    "image_url": {"url": f"data:{mime_type};base64,{b64}"},
+                                    "image_url": {"url": image_url},
                                 },
                             ],
                         }

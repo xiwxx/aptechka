@@ -12,6 +12,8 @@ load_dotenv(ROOT / ".env")
 AI_PROVIDER = os.getenv("AI_PROVIDER", "gigachat").strip().lower()
 AI_API_KEY = os.getenv("AI_API_KEY", "").strip()  # ключ проекта (см. README)
 AI_MODEL = os.getenv("AI_MODEL", "").strip()  # пусто — возьмём модель по умолчанию
+# Свой адрес API — для OpenAI-совместимых сервисов вроде Cloud.ru (пусто = официальный)
+AI_BASE_URL = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
 
 # Telegram-бот
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
